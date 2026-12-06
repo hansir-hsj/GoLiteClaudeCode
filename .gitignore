@@ -1,0 +1,12 @@
+# Build output / 编译产物
+/GoLiteClaudeCode
+*.exe
+*.test
+
+# Local test artifacts / 本地测试残留
+doudou.txt
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
