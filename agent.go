@@ -14,6 +14,7 @@ import (
 const (
 	SystemPrompt = `You are Mini Claude Code, a small coding assistant that helps with software 
 	tasks. Use the tools to read and change files. Keep answers short.`
+	MaxRound = 20
 )
 
 type ChatContentBlockType string
@@ -65,7 +66,11 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 		CreatedAt: time.Now(),
 	})
 
-	for {
+	for round := 1; ; round++ {
+		if round > MaxRound {
+			return fmt.Errorf("stopped after %d rounds of tool calls", MaxRound)
+		}
+
 		// 每次请求单独超时，避免单次卡死拖垮整轮
 		reqCtx, cancel := context.WithTimeout(ctx, time.Minute)
 
@@ -123,7 +128,7 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 				continue
 			}
 			fmt.Printf("tool_use -> %s(%s)\n", tu.Name, string(tu.Input))
-			out, err := a.runTool(tu.Name, tu.Input)
+			out, err := a.runTool(ctx, tu.Name, tu.Input)
 			results = append(results, ContentTypeBlock{
 				Type:    BlockToolResult,
 				ToolID:  tu.ID,
@@ -131,7 +136,11 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 				IsError: err != nil,
 			})
 			if err != nil {
-				results[len(results)-1].Content = "Error: " + err.Error()
+				if out != "" {
+					results[len(results)-1].Content = out + "\nError: " + err.Error()
+				} else {
+					results[len(results)-1].Content = "Error: " + err.Error()
+				}
 			}
 		}
 
@@ -148,12 +157,12 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 
 }
 
-func (a *Agent) runTool(name string, input json.RawMessage) (string, error) {
+func (a *Agent) runTool(ctx context.Context, name string, input json.RawMessage) (string, error) {
 	t, ok := findTool(a.tools, name)
 	if !ok {
 		return "", fmt.Errorf("unknown tool %s", name)
 	}
-	return t.Run(input)
+	return t.Run(ctx, input)
 }
 
 func (a *Agent) toAnthropicMessageParams() []anthropic.MessageParam {

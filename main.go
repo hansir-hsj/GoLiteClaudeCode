@@ -20,7 +20,7 @@ func main() {
 	defer stop()
 
 	agent := NewAgent()
-	if err := agent.Chat(ctx, "读取当前目录下的 main.go，告诉我第18行是什么？"); err != nil {
+	if err := agent.Chat(ctx, "用 bash 工具执行 pwd，不要用其它工具"); err != nil {
 		fmt.Fprintln(os.Stderr, "chat error:", err)
 		os.Exit(1)
 	}
