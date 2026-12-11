@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -249,6 +251,12 @@ func runWrite(ctx context.Context, input json.RawMessage) (string, error) {
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
 		return "", err
+	}
+	dir := filepath.Dir(in.FilePath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
 	}
 	if err := os.WriteFile(in.FilePath, []byte(in.Content), 0o644); err != nil {
 		return "", err
@@ -500,6 +508,15 @@ func runBash(ctx context.Context, input json.RawMessage) (string, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, "bash", "-c", in.Command)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 100 * time.Millisecond
+
 	out, err := cmd.CombinedOutput()
 	text := truncate(string(out), 8000)
 

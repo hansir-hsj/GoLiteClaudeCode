@@ -12,8 +12,6 @@ import (
 )
 
 const (
-	SystemPrompt = `You are Mini Claude Code, a small coding assistant that helps with software 
-	tasks. Use the tools to read and change files. Keep answers short.`
 	MaxRound = 20
 )
 
@@ -42,9 +40,11 @@ type ChatMessage struct {
 }
 
 type Agent struct {
-	client   anthropic.Client
-	messages []ChatMessage
-	tools    []Tool
+	client              anthropic.Client
+	messages            []ChatMessage
+	tools               []Tool
+	staticSystemPrompt  string
+	dynamicSystemPrompt string
 }
 
 func NewAgent() *Agent {
@@ -54,7 +54,9 @@ func NewAgent() *Agent {
 			option.WithAPIKey(apiKey),
 			option.WithBaseURL("https://open.bigmodel.cn/api/anthropic"),
 		),
-		tools: defaultTools(),
+		tools:               defaultTools(),
+		staticSystemPrompt:  buildStaticSystemPrompt(),
+		dynamicSystemPrompt: buildDynamicSystemPrompt(),
 	}
 	return agent
 }
@@ -79,7 +81,8 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 				Model:     "glm-5.3-flash",
 				MaxTokens: 102400,
 				System: []anthropic.TextBlockParam{
-					{Text: SystemPrompt},
+					{Text: a.staticSystemPrompt},
+					{Text: a.dynamicSystemPrompt},
 				},
 				Messages: a.toAnthropicMessageParams(),
 				Tools:    toolDefinitions(a.tools),
