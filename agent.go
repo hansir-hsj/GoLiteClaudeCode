@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
@@ -24,19 +25,19 @@ const (
 )
 
 type ContentTypeBlock struct {
-	Type     ChatContentBlockType
-	Text     string
-	ToolID   string
-	ToolName string
-	Input    json.RawMessage // tool_use的参数
-	Content  string          // tool_result的内容
-	IsError  bool            // tool_result 是否出错
+	Type     ChatContentBlockType `json:"type"`
+	Text     string               `json:"text,omitempty"`
+	ToolID   string               `json:"tool_id,omitempty"`
+	ToolName string               `json:"tool_name,omitempty"`
+	Input    json.RawMessage      `json:"input,omitempty"`
+	Content  string               `json:"content,omitempty"`
+	IsError  bool                 `json:"is_error,omitempty"`
 }
 
 type ChatMessage struct {
-	Role      string
-	Contents  []ContentTypeBlock
-	CreatedAt time.Time
+	Role      string             `json:"role,omitempty"`
+	Contents  []ContentTypeBlock `json:"contents,omitempty"`
+	CreatedAt time.Time          `json:"created_at,omitempty"`
 }
 
 type Agent struct {
@@ -195,7 +196,8 @@ func (a *Agent) toAnthropicMessageParams() []anthropic.MessageParam {
 
 func (a *Agent) fromAnthropicMessage(msg anthropic.Message) ChatMessage {
 	out := ChatMessage{
-		Role: string(msg.Role),
+		Role:      string(msg.Role),
+		CreatedAt: time.Now(),
 	}
 
 	for _, blk := range msg.Content {
@@ -217,4 +219,16 @@ func (a *Agent) fromAnthropicMessage(msg anthropic.Message) ChatMessage {
 	}
 
 	return out
+}
+
+func (a *Agent) History() []ChatMessage {
+	return slices.Clone(a.messages)
+}
+
+func (a *Agent) LoadHistory(messages []ChatMessage) {
+	a.messages = slices.Clone(messages)
+}
+
+func (a *Agent) ClearHistory() {
+	a.messages = nil
 }

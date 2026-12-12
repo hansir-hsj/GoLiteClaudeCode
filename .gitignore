@@ -41,3 +41,6 @@ doudou.txt
 
 # OS
 .DS_Store
+
+# Session file / 会话文件
+.mini-session.json
