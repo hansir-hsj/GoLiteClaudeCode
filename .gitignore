@@ -44,3 +44,6 @@ doudou.txt
 
 # Session file / 会话文件
 .mini-session.json
+
+# Local model registry / 本地模型配置
+.golite-models.json

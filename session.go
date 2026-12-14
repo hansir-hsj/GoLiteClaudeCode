@@ -9,6 +9,11 @@ import (
 
 const SessionFileName = ".mini-session.json"
 
+type Session struct {
+	Model    string        `json:"model,omitempty"`
+	Messages []ChatMessage `json:"messages"`
+}
+
 func DefaultSessionPath() (string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -17,21 +22,41 @@ func DefaultSessionPath() (string, error) {
 	return filepath.Join(wd, SessionFileName), nil
 }
 
-func SaveSession(path string, messages []ChatMessage) error {
+func SaveSession(path, modelID string, messages []ChatMessage) error {
 	if messages == nil {
 		messages = []ChatMessage{}
 	}
+	return writeSession(path, Session{Model: modelID, Messages: messages})
+}
 
-	data, err := json.MarshalIndent(messages, "", "  ")
+func LoadSession(path string) (Session, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Session{}, fmt.Errorf("read session: %w", err)
+	}
+
+	var session Session
+	if err := json.Unmarshal(data, &session); err == nil && session.Messages != nil {
+		return session, validateMessages(path, session.Messages)
+	}
+
+	var old []ChatMessage
+	if err := json.Unmarshal(data, &old); err != nil {
+		return Session{}, fmt.Errorf("parse session %s: %w", path, err)
+	}
+	return Session{Messages: old}, validateMessages(path, old)
+}
+
+func writeSession(path string, session Session) error {
+	data, err := json.MarshalIndent(session, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal session: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), SessionFileName+".*.tmp") // 权限0600
+	tmp, err := os.CreateTemp(filepath.Dir(path), SessionFileName+".*.tmp") // 0600
 	if err != nil {
 		return fmt.Errorf("create temp session file: %w", err)
 	}
-
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 
@@ -49,25 +74,14 @@ func SaveSession(path string, messages []ChatMessage) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("replace session file: %w", err)
 	}
-
 	return nil
 }
 
-func LoadSession(path string) ([]ChatMessage, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read session: %w", err)
-	}
-
-	var messages []ChatMessage
-	if err := json.Unmarshal(data, &messages); err != nil {
-		return nil, fmt.Errorf("parse session %s: %w", path, err)
-	}
-
+func validateMessages(path string, messages []ChatMessage) error {
 	for i := range messages {
 		m := &messages[i]
 		if m.Role != "user" && m.Role != "assistant" {
-			return nil, fmt.Errorf("parse session %s: message %d has invalid role %q", path, i, m.Role)
+			return fmt.Errorf("parse session %s: message %d has invalid role %q", path, i, m.Role)
 		}
 		for j := range m.Contents {
 			if string(m.Contents[j].Input) == "null" {
@@ -75,6 +89,5 @@ func LoadSession(path string) ([]ChatMessage, error) {
 			}
 		}
 	}
-
-	return messages, nil
+	return nil
 }

@@ -7,13 +7,11 @@ import (
 	"os"
 	"slices"
 	"time"
-
-	"github.com/anthropics/anthropic-sdk-go/v2"
-	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
 const (
-	MaxRound = 20
+	MaxRound       = 20
+	RequestTimeout = 2 * time.Minute
 )
 
 type ChatContentBlockType string
@@ -41,25 +39,43 @@ type ChatMessage struct {
 }
 
 type Agent struct {
-	client              anthropic.Client
+	model               Model
+	llm                 LLM
 	messages            []ChatMessage
 	tools               []Tool
 	staticSystemPrompt  string
 	dynamicSystemPrompt string
 }
 
-func NewAgent() *Agent {
-	apiKey := os.Getenv("ZAI_CODING_CN_API_KEY")
-	agent := &Agent{
-		client: anthropic.NewClient(
-			option.WithAPIKey(apiKey),
-			option.WithBaseURL("https://open.bigmodel.cn/api/anthropic"),
-		),
+func NewAgent(m Model) (*Agent, error) {
+	llm, err := newLLm(m)
+	if err != nil {
+		return nil, err
+	}
+	return &Agent{
+		model:               m,
+		llm:                 llm,
 		tools:               defaultTools(),
 		staticSystemPrompt:  buildStaticSystemPrompt(),
 		dynamicSystemPrompt: buildDynamicSystemPrompt(),
+	}, nil
+}
+
+func (a *Agent) Model() Model {
+	return a.model
+}
+
+func (a *Agent) SetModel(m Model) error {
+	if os.Getenv(m.EnvKey) == "" {
+		return fmt.Errorf("set %s for model %s", m.EnvKey, m.ID)
 	}
-	return agent
+	llm, err := newLLm(m)
+	if err != nil {
+		return err
+	}
+	a.model = m
+	a.llm = llm
+	return nil
 }
 
 func (a *Agent) Chat(ctx context.Context, userText string) error {
@@ -74,91 +90,86 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 			return fmt.Errorf("stopped after %d rounds of tool calls", MaxRound)
 		}
 
-		// 每次请求单独超时，避免单次卡死拖垮整轮
-		reqCtx, cancel := context.WithTimeout(ctx, time.Minute)
-
-		stream := a.client.Messages.NewStreaming(reqCtx,
-			anthropic.MessageNewParams{
-				Model:     "glm-5.3-flash",
-				MaxTokens: 102400,
-				System: []anthropic.TextBlockParam{
-					{Text: a.staticSystemPrompt},
-					{Text: a.dynamicSystemPrompt},
-				},
-				Messages: a.toAnthropicMessageParams(),
-				Tools:    toolDefinitions(a.tools),
-			})
-
-		var fullMessage anthropic.Message
-		for stream.Next() {
-			ev := stream.Current()
-			if err := fullMessage.Accumulate(ev); err != nil {
-				cancel()
-				stream.Close()
-				return fmt.Errorf("accumulate error: %v\n", err)
-			}
-
-			switch e := ev.AsAny().(type) {
-			case anthropic.ContentBlockDeltaEvent:
-				switch delta := e.Delta.AsAny().(type) {
-				case anthropic.TextDelta:
-					fmt.Print(delta.Text)
-				}
-			}
+		var print streamPrinter
+		reply, err := a.llm.Stream(ctx, Request{
+			System:   []string{a.staticSystemPrompt, a.dynamicSystemPrompt},
+			Messages: a.messages,
+			Tools:    a.tools,
+		}, print.Event)
+		if err != nil {
+			print.Finish()
+			return err
 		}
-
-		streamErr := stream.Err()
-		stream.Close()
-		cancel()
-
-		if err := streamErr; err != nil {
-			return fmt.Errorf("stream error: %v\n", err)
-		}
+		print.Finish()
 		fmt.Println()
 
-		// 把模型这一回合计入历史
-		a.messages = append(a.messages, a.fromAnthropicMessage(fullMessage))
+		contents := make([]ContentTypeBlock, 0, 1+len(reply.ToolCalls))
+		if reply.Text != "" {
+			contents = append(contents, ContentTypeBlock{Type: BlockText, Text: reply.Text})
+		}
+		contents = append(contents, reply.ToolCalls...)
+		a.messages = append(a.messages, ChatMessage{
+			Role:      "assistant",
+			Contents:  contents,
+			CreatedAt: time.Now(),
+		})
 
-		// 模型不再要求工具，则本轮结束
-		if fullMessage.StopReason != anthropic.StopReasonToolUse {
+		if reply.StopReason != "tool_use" {
 			return nil
 		}
+		if len(reply.ToolCalls) == 0 {
+			return fmt.Errorf("stop reason is tool_use but no tool call was returned")
+		}
 
-		// 执行所有 tool_use，把结果作为一条 user 消息喂回去
-		var results []ContentTypeBlock
-		for _, blk := range fullMessage.Content {
-			tu, ok := blk.AsAny().(anthropic.ToolUseBlock)
-			if !ok {
-				continue
-			}
-			fmt.Printf("tool_use -> %s(%s)\n", tu.Name, string(tu.Input))
-			out, err := a.runTool(ctx, tu.Name, tu.Input)
-			results = append(results, ContentTypeBlock{
+		results := make([]ContentTypeBlock, 0, len(reply.ToolCalls))
+		for _, call := range reply.ToolCalls {
+			out, err := a.runTool(ctx, call.ToolName, call.Input)
+			result := ContentTypeBlock{
 				Type:    BlockToolResult,
-				ToolID:  tu.ID,
+				ToolID:  call.ToolID,
 				Content: out,
 				IsError: err != nil,
-			})
+			}
 			if err != nil {
 				if out != "" {
-					results[len(results)-1].Content = out + "\nError: " + err.Error()
+					result.Content = out + "\nError: " + err.Error()
 				} else {
-					results[len(results)-1].Content = "Error: " + err.Error()
+					result.Content = "Error: " + err.Error()
 				}
 			}
+			results = append(results, result)
 		}
-
-		if len(results) == 0 {
-			return fmt.Errorf("stop_reason=tool_use but no tool_use block parsed")
-		}
-
 		a.messages = append(a.messages, ChatMessage{
 			Role:      "user",
 			Contents:  results,
 			CreatedAt: time.Now(),
 		})
 	}
+}
 
+type streamPrinter struct {
+	toolOpen bool
+}
+
+func (p *streamPrinter) Event(ev StreamEvent) {
+	switch {
+	case ev.TextDelta != "":
+		p.Finish()
+		fmt.Print(ev.TextDelta)
+	case ev.ToolStart != "":
+		p.Finish()
+		fmt.Printf("\ntool_use -> %s(", ev.ToolStart)
+		p.toolOpen = true
+	case ev.ToolDelta != "":
+		fmt.Print(ev.ToolDelta)
+	}
+}
+
+func (p *streamPrinter) Finish() {
+	if p.toolOpen {
+		fmt.Print(")\n")
+		p.toolOpen = false
+	}
 }
 
 func (a *Agent) runTool(ctx context.Context, name string, input json.RawMessage) (string, error) {
@@ -167,58 +178,6 @@ func (a *Agent) runTool(ctx context.Context, name string, input json.RawMessage)
 		return "", fmt.Errorf("unknown tool %s", name)
 	}
 	return t.Run(ctx, input)
-}
-
-func (a *Agent) toAnthropicMessageParams() []anthropic.MessageParam {
-	params := make([]anthropic.MessageParam, 0, len(a.messages))
-	for _, m := range a.messages {
-		var blocks []anthropic.ContentBlockParamUnion
-		for _, c := range m.Contents {
-			switch c.Type {
-			case BlockText:
-				blocks = append(blocks, anthropic.NewTextBlock(c.Text))
-			case BlockToolUse:
-				blocks = append(blocks, anthropic.NewToolUseBlock(c.ToolID, c.Input, c.ToolName))
-			case BlockToolResult:
-				blocks = append(blocks, anthropic.NewToolResultBlock(c.ToolID, c.Content, c.IsError))
-			}
-		}
-
-		switch m.Role {
-		case "user":
-			params = append(params, anthropic.NewUserMessage(blocks...))
-		case "assistant":
-			params = append(params, anthropic.NewAssistantMessage(blocks...))
-		}
-	}
-	return params
-}
-
-func (a *Agent) fromAnthropicMessage(msg anthropic.Message) ChatMessage {
-	out := ChatMessage{
-		Role:      string(msg.Role),
-		CreatedAt: time.Now(),
-	}
-
-	for _, blk := range msg.Content {
-		switch v := blk.AsAny().(type) {
-		case anthropic.TextBlock:
-			out.Contents = append(out.Contents, ContentTypeBlock{
-				Type: BlockText,
-				Text: v.Text,
-			})
-		case anthropic.ToolUseBlock:
-			out.Contents = append(out.Contents, ContentTypeBlock{
-				Type:     BlockToolUse,
-				ToolID:   v.ID,
-				ToolName: v.Name,
-				Input:    v.Input,
-			})
-		}
-
-	}
-
-	return out
 }
 
 func (a *Agent) History() []ChatMessage {

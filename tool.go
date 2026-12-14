@@ -176,23 +176,6 @@ func defaultTools() []Tool {
 	}
 }
 
-// toolDefinitions 把[]Tool 转成 API 需要的 tools 参数
-func toolDefinitions(tools []Tool) []anthropic.ToolUnionParam {
-	defs := make([]anthropic.ToolUnionParam, 0, len(tools))
-	for _, t := range tools {
-		tp := anthropic.ToolParam{
-			Name:        t.Name,
-			Description: anthropic.String(t.Description),
-			InputSchema: t.Schema,
-		}
-
-		defs = append(defs, anthropic.ToolUnionParam{
-			OfTool: &tp,
-		})
-	}
-	return defs
-}
-
 // findTool 按名字查工具
 func findTool(tools []Tool, name string) (Tool, bool) {
 	for _, t := range tools {
