@@ -38,6 +38,8 @@ type ChatMessage struct {
 	CreatedAt time.Time          `json:"created_at,omitempty"`
 }
 
+type ConfirmFunc func(message string) bool
+
 type Agent struct {
 	model               Model
 	llm                 LLM
@@ -45,6 +47,10 @@ type Agent struct {
 	tools               []Tool
 	staticSystemPrompt  string
 	dynamicSystemPrompt string
+	permissionMode      PermissionMode
+	permissionRules     PermissionRules
+	confirmed           map[string]struct{}
+	confirm             ConfirmFunc
 }
 
 func NewAgent(m Model) (*Agent, error) {
@@ -58,6 +64,7 @@ func NewAgent(m Model) (*Agent, error) {
 		tools:               defaultTools(),
 		staticSystemPrompt:  buildStaticSystemPrompt(),
 		dynamicSystemPrompt: buildDynamicSystemPrompt(),
+		permissionMode:      ModeDefault,
 	}, nil
 }
 
@@ -92,7 +99,7 @@ func (a *Agent) Chat(ctx context.Context, userText string) error {
 
 		var print streamPrinter
 		reply, err := a.llm.Stream(ctx, Request{
-			System:   []string{a.staticSystemPrompt, a.dynamicSystemPrompt},
+			System:   []string{a.staticSystemPrompt, a.dynamicSystemPrompt, fmt.Sprintf("Permission mode: %s. Tool permissions are enforced by the application.", a.permissionMode)},
 			Messages: a.messages,
 			Tools:    a.tools,
 		}, print.Event)
@@ -177,6 +184,40 @@ func (a *Agent) runTool(ctx context.Context, name string, input json.RawMessage)
 	if !ok {
 		return "", fmt.Errorf("unknown tool %s", name)
 	}
+
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	decision := checkPermission(name, input, a.permissionMode, a.permissionRules)
+
+	switch decision.Action {
+	case PermissionDeny:
+		return "", fmt.Errorf("permission denied: %s", decision.Message)
+	case PermissionConfirm:
+		if _, approved := a.confirmed[decision.Key]; !approved {
+			if a.confirm == nil {
+				return "", fmt.Errorf("permission denied: confirmation unavailable: %s", decision.Message)
+			}
+
+			approved := a.confirm(decision.Message)
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if !approved {
+				return "", fmt.Errorf("permission denied by user: %s", decision.Message)
+			}
+
+			if a.confirmed == nil {
+				a.confirmed = make(map[string]struct{})
+			}
+			a.confirmed[decision.Key] = struct{}{}
+		}
+	case PermissionAllow:
+	default:
+		return "", fmt.Errorf("unknown permission decision %q", decision.Action)
+	}
+
 	return t.Run(ctx, input)
 }
 
@@ -186,8 +227,10 @@ func (a *Agent) History() []ChatMessage {
 
 func (a *Agent) LoadHistory(messages []ChatMessage) {
 	a.messages = slices.Clone(messages)
+	a.confirmed = nil
 }
 
 func (a *Agent) ClearHistory() {
 	a.messages = nil
+	a.confirmed = nil
 }

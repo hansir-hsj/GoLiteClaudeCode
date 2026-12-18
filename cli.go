@@ -8,18 +8,25 @@ import (
 )
 
 type cliOptions struct {
-	Resume bool
-	Prompt string
+	Resume         bool
+	Prompt         string
+	PermissionMode PermissionMode
 }
 
 func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
-	var opts cliOptions
+	opts := cliOptions{PermissionMode: ModeDefault}
+	var plan, acceptEdits, yolo, dontAsk bool
 
 	fs := flag.NewFlagSet("GoLiteClaudeCode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.BoolVar(&opts.Resume, "resume", false, "resume the last saved session")
+	fs.BoolVar(&plan, "plan", false, "allow read-only tools")
+	fs.BoolVar(&acceptEdits, "accept-edits", false, "automatically allow file edits")
+	fs.BoolVar(&yolo, "yolo", false, "skip confirmation, still enforce deny rules")
+	fs.BoolVar(&dontAsk, "dont-ask", false, "deny actions that require confirmation")
+
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: GoLiteClaudeCode [--resume] [prompt...]")
+		fmt.Fprintln(fs.Output(), "Usage: GoLiteClaudeCode [options] [prompt...]")
 		fmt.Fprintln(fs.Output(), " Without a prompt, starts an interactive REPL.")
 		fmt.Fprintln(fs.Output(), " With a prompt, runs it once and exits.")
 		fmt.Fprintln(fs.Output())
@@ -27,6 +34,30 @@ func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
 	}
 
 	if err := fs.Parse(args); err != nil {
+		return cliOptions{}, err
+	}
+
+	selected := 0
+	options := []struct {
+		enabled bool
+		mode    PermissionMode
+	}{
+		{plan, ModePlan},
+		{acceptEdits, ModeAcceptEdits},
+		{yolo, ModeBypassPermissions},
+		{dontAsk, ModeDontAsk},
+	}
+
+	for _, option := range options {
+		if option.enabled {
+			selected++
+			opts.PermissionMode = option.mode
+		}
+	}
+
+	if selected > 1 {
+		err := fmt.Errorf("choose only one permission mode")
+		fmt.Fprintln(stderr, err)
 		return cliOptions{}, err
 	}
 

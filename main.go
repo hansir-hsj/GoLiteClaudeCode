@@ -8,13 +8,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 
 	"github.com/peterh/liner"
 )
 
 const WelcomeMessage = `
-GoLiteClaudeCode v0.5.0
+GoLiteClaudeCode v0.6.0
 A lightweight coding agent for your terminal.
 Type your request, "/clear" to reset history, or "/model" to change model, or "exit" to quit.
 `
@@ -44,7 +45,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "(model %s)\n", model.ID)
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "permissions error:", err)
+		os.Exit(1)
+	}
+
+	// 用户规则在前，项目规则在后，两者追加合并
+	rules, err := loadPermissionRules(
+		filepath.Join(homeDir, ".golite", "settings.json"),
+		filepath.Join(".golite", "settings.json"),
+	)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "permissions error:", err)
+		os.Exit(1)
+	}
+
+	agent.permissionMode = opts.PermissionMode
+	agent.permissionRules = rules
+
+	fmt.Fprintf(os.Stderr, "(model %s, permissions %s)\n", model.ID, opts.PermissionMode)
 
 	if opts.Resume {
 		resumeSession(agent, sessionPath)
@@ -87,6 +108,11 @@ func autoSave(a *Agent, path string) {
 }
 
 func runOneShot(a *Agent, prompt, sessionPath string) int {
+	line := liner.NewLiner()
+	defer line.Close()
+	line.SetCtrlCAborts(true)
+	configureConfirmation(a, line)
+
 	if err := runTurn(a, prompt); err != nil {
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintln(os.Stderr, "chat canceled")
@@ -105,6 +131,7 @@ func runREPL(a *Agent, sessionPath string) {
 	line := liner.NewLiner()
 	defer line.Close()
 	line.SetCtrlCAborts(true)
+	configureConfirmation(a, line)
 
 	for {
 		input, err := line.Prompt("> ")
@@ -189,4 +216,30 @@ func handleModelCommand(a *Agent, name string) bool {
 	fmt.Printf("(model %s)\n", m.ID)
 
 	return true
+}
+
+func configureConfirmation(a *Agent, line *liner.State) {
+	a.confirm = nil
+
+	// 确认 stdin 是终端，非交互环境不弹确认，需要确认的操作会被拒绝
+	if _, err := liner.TerminalMode(); err != nil {
+		return
+	}
+
+	a.confirm = func(message string) bool {
+		fmt.Printf("\nPermission required\n%s\n", message)
+		answer, err := line.Prompt("Allow for this session? [y/N] ")
+		if err != nil {
+			return false
+		}
+
+		switch strings.ToLower(strings.TrimSpace(answer)) {
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		}
+
+		return false
+	}
 }
