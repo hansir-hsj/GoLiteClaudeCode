@@ -1,17 +1,19 @@
-package main
+package session
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/hansir-hsj/GoLiteClaudeCode/internal/conversation"
 )
 
 const SessionFileName = ".mini-session.json"
 
 type Session struct {
-	Model    string        `json:"model,omitempty"`
-	Messages []ChatMessage `json:"messages"`
+	Model    string                     `json:"model,omitempty"`
+	Messages []conversation.ChatMessage `json:"messages"`
 }
 
 func DefaultSessionPath() (string, error) {
@@ -22,9 +24,9 @@ func DefaultSessionPath() (string, error) {
 	return filepath.Join(wd, SessionFileName), nil
 }
 
-func SaveSession(path, modelID string, messages []ChatMessage) error {
+func SaveSession(path, modelID string, messages []conversation.ChatMessage) error {
 	if messages == nil {
-		messages = []ChatMessage{}
+		messages = []conversation.ChatMessage{}
 	}
 	return writeSession(path, Session{Model: modelID, Messages: messages})
 }
@@ -40,7 +42,7 @@ func LoadSession(path string) (Session, error) {
 		return session, validateMessages(path, session.Messages)
 	}
 
-	var old []ChatMessage
+	var old []conversation.ChatMessage
 	if err := json.Unmarshal(data, &old); err != nil {
 		return Session{}, fmt.Errorf("parse session %s: %w", path, err)
 	}
@@ -77,7 +79,7 @@ func writeSession(path string, session Session) error {
 	return nil
 }
 
-func validateMessages(path string, messages []ChatMessage) error {
+func validateMessages(path string, messages []conversation.ChatMessage) error {
 	for i := range messages {
 		m := &messages[i]
 		if m.Role != "user" && m.Role != "assistant" {

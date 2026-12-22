@@ -1,4 +1,4 @@
-package main
+package permission
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hansir-hsj/GoLiteClaudeCode/internal/tool"
 )
 
 type PermissionRule struct {
@@ -32,8 +34,8 @@ func parsePermissionRule(text string) (PermissionRule, error) {
 		rule.Pattern = strings.TrimSuffix(rest, ")")
 	}
 
-	if _, ok := findTool(defaultTools(), rule.Tool); !ok {
-		return PermissionRule{}, fmt.Errorf("unknown tool in use %q", text)
+	if !tool.ValidName(rule.Tool) {
+		return PermissionRule{}, fmt.Errorf("unknown tool in rule %q", text)
 	}
 
 	if strings.Contains(strings.TrimSuffix(rule.Pattern, "*"), "*") {
@@ -64,7 +66,7 @@ func (r PermissionRule) matches(toolName, target string) bool {
 	return target == r.Pattern
 }
 
-func loadPermissionRules(paths ...string) (PermissionRules, error) {
+func LoadPermissionRules(paths ...string) (PermissionRules, error) {
 	var rules PermissionRules
 
 	for _, path := range paths {
@@ -86,23 +88,27 @@ func loadPermissionRules(paths ...string) (PermissionRules, error) {
 			return PermissionRules{}, fmt.Errorf("parse permissions %s: %w", path, err)
 		}
 
-		groups := []struct {
-			texts  []string
-			target *[]PermissionRule
-		}{
-			{settings.Permissions.Allow, &rules.Allow},
-			{settings.Permissions.Deny, &rules.Deny},
+		rules.Allow, err = appendPermissionRules(rules.Allow, settings.Permissions.Allow)
+		if err != nil {
+			return PermissionRules{}, fmt.Errorf("permissions %s: %w", path, err)
 		}
-		for _, group := range groups {
-			for _, text := range group.texts {
-				rule, err := parsePermissionRule(text)
-				if err != nil {
-					return PermissionRules{}, fmt.Errorf("permissions %s: %w", path, err)
-				}
-				*group.target = append(*group.target, rule)
-			}
+
+		rules.Deny, err = appendPermissionRules(rules.Deny, settings.Permissions.Deny)
+		if err != nil {
+			return PermissionRules{}, fmt.Errorf("permissions %s: %w", path, err)
 		}
 	}
 
+	return rules, nil
+}
+
+func appendPermissionRules(rules []PermissionRule, texts []string) ([]PermissionRule, error) {
+	for _, text := range texts {
+		rule, err := parsePermissionRule(text)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, rule)
+	}
 	return rules, nil
 }

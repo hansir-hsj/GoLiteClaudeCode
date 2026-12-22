@@ -1,4 +1,4 @@
-package main
+package llm
 
 import (
 	"encoding/json"
@@ -14,47 +14,60 @@ const (
 	APIOpenAI    API = "openai-completions"
 )
 
+const (
+	DefaultContextWindow   = 128000
+	DefaultMaxOutputTokens = 8192
+)
+
+const modelsFileName = ".golite-models.json"
+
 // Model 是目录里的一个可选项。ID 使用 provider/model，避免不同厂商撞名。
 type Model struct {
-	ID      string
-	Name    string
-	API     API
-	BaseURL string
-	EnvKey  string
+	ID              string
+	Name            string
+	API             API
+	BaseURL         string
+	EnvKey          string
+	ContextWindow   int
+	MaxOutputTokens int
 }
 
 func builtinModels() []Model {
 	return []Model{
 		{
-			ID:      "zai-coding-cn/glm-5.3-flash",
-			Name:    "glm-5.3-flash",
-			API:     APIOpenAI,
-			BaseURL: "https://open.bigmodel.cn/api/paas/v4/",
-			EnvKey:  "ZAI_CODING_CN_API_KEY",
+			ID:              "zai-coding-cn/glm-5.3-flash",
+			Name:            "glm-5.3-flash",
+			API:             APIOpenAI,
+			BaseURL:         "https://open.bigmodel.cn/api/paas/v4/",
+			EnvKey:          "ZAI_CODING_CN_API_KEY",
+			ContextWindow:   DefaultContextWindow,
+			MaxOutputTokens: DefaultMaxOutputTokens,
 		},
 		{
-			ID:      "zai-coding-cn/glm-5.4",
-			Name:    "glm-5.4",
-			API:     APIAnthropic,
-			BaseURL: "https://open.bigmodel.cn/api/anthropic",
-			EnvKey:  "ZAI_CODING_CN_API_KEY",
+			ID:              "zai-coding-cn/glm-5.4",
+			Name:            "glm-5.4",
+			API:             APIAnthropic,
+			BaseURL:         "https://open.bigmodel.cn/api/anthropic",
+			EnvKey:          "ZAI_CODING_CN_API_KEY",
+			ContextWindow:   DefaultContextWindow,
+			MaxOutputTokens: DefaultMaxOutputTokens,
 		},
 	}
 }
 
-const modelsFileName = ".golite-models.json"
-
 type modelConfig struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	API     API    `json:"api"`
-	BaseURL string `json:"base_url"`
-	EnvKey  string `json:"env_key"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	API             API    `json:"api"`
+	BaseURL         string `json:"base_url"`
+	EnvKey          string `json:"env_key"`
+	ContextWindow   int    `json:"context_window,omitempty"`
+	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
 }
 
-// models 返回内置模型与配置文件合并后的目录。
+// Models 返回内置模型与配置文件合并后的目录。
 // 配置文件缺失时只用内置模型；相同 ID 由配置文件覆盖。
-func models() ([]Model, error) {
+func Models() ([]Model, error) {
 	out := builtinModels()
 	path := os.Getenv("MODELS_FILE")
 	if path == "" {
@@ -72,6 +85,7 @@ func models() ([]Model, error) {
 	if err := json.Unmarshal(data, &configs); err != nil {
 		return nil, fmt.Errorf("parse models file %s: %w", path, err)
 	}
+
 	seen := map[string]bool{}
 	for i, c := range configs {
 		m, err := c.model()
@@ -105,11 +119,32 @@ func (c modelConfig) model() (Model, error) {
 	if c.API != APIAnthropic && c.API != APIOpenAI {
 		return Model{}, fmt.Errorf("api must be %q or %q", APIAnthropic, APIOpenAI)
 	}
-	return Model{ID: c.ID, Name: c.Name, API: c.API, BaseURL: c.BaseURL, EnvKey: c.EnvKey}, nil
+
+	contextWindow := c.ContextWindow
+	if contextWindow <= 0 {
+		contextWindow = DefaultContextWindow
+	}
+	maxOutputTokens := c.MaxOutputTokens
+	if maxOutputTokens <= 0 {
+		maxOutputTokens = DefaultMaxOutputTokens
+	}
+	if maxOutputTokens >= contextWindow {
+		return Model{}, fmt.Errorf("max_output_tokens must be smaller than context_window")
+	}
+
+	return Model{
+		ID:              c.ID,
+		Name:            c.Name,
+		API:             c.API,
+		BaseURL:         c.BaseURL,
+		EnvKey:          c.EnvKey,
+		ContextWindow:   contextWindow,
+		MaxOutputTokens: maxOutputTokens,
+	}, nil
 }
 
-func lookupModel(id string) (Model, bool) {
-	all, err := models()
+func LookupModel(id string) (Model, bool) {
+	all, err := Models()
 	if err != nil {
 		return Model{}, false
 	}
@@ -121,8 +156,8 @@ func lookupModel(id string) (Model, bool) {
 	return Model{}, false
 }
 
-func defaultModel() (Model, error) {
-	all, err := models()
+func DefaultModel() (Model, error) {
+	all, err := Models()
 	if err != nil {
 		return Model{}, err
 	}
@@ -138,25 +173,5 @@ func defaultModel() (Model, error) {
 			return m, nil
 		}
 	}
-	return Model{}, fmt.Errorf("unknown model %q\n%s", id, formatModelList(all))
-}
-
-func modelList() string {
-	all, err := models()
-	if err != nil {
-		return err.Error()
-	}
-	return formatModelList(all)
-}
-
-func formatModelList(all []Model) string {
-	var b strings.Builder
-	for _, m := range all {
-		mark := " "
-		if os.Getenv(m.EnvKey) != "" {
-			mark = "*"
-		}
-		fmt.Fprintf(&b, "  %s %-32s %s\n", mark, m.ID, m.API)
-	}
-	return strings.TrimRight(b.String(), "\n")
+	return Model{}, fmt.Errorf("unknown model %q", id)
 }

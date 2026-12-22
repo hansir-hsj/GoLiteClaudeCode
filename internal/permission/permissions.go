@@ -1,4 +1,4 @@
-package main
+package permission
 
 import (
 	"crypto/sha256"
@@ -106,7 +106,7 @@ func detectDangerousCommand(command string) (string, bool) {
 }
 
 // checkPermission 在工具真正执行前进行权限检查。
-func checkPermission(toolName string, input json.RawMessage, mode PermissionMode, rules PermissionRules) PermissionDecision {
+func CheckPermission(toolName string, input json.RawMessage, mode PermissionMode, rules PermissionRules) PermissionDecision {
 	if mode == "" {
 		mode = ModeDefault
 	}

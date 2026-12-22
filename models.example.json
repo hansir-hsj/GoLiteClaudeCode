@@ -4,6 +4,8 @@
     "name": "deepseek-chat",
     "api": "openai-completions",
     "base_url": "https://api.deepseek.com",
-    "env_key": "DEEPSEEK_API_KEY"
+    "env_key": "DEEPSEEK_API_KEY",
+    "context_window": 128000,
+    "max_output_tokens": 8192
   }
 ]

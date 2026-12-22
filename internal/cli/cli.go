@@ -1,20 +1,22 @@
-package main
+package cli
 
 import (
 	"flag"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/hansir-hsj/GoLiteClaudeCode/internal/permission"
 )
 
-type cliOptions struct {
+type Options struct {
 	Resume         bool
 	Prompt         string
-	PermissionMode PermissionMode
+	PermissionMode permission.PermissionMode
 }
 
-func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
-	opts := cliOptions{PermissionMode: ModeDefault}
+func ParseArgs(args []string, stderr io.Writer) (Options, error) {
+	opts := Options{PermissionMode: permission.ModeDefault}
 	var plan, acceptEdits, yolo, dontAsk bool
 
 	fs := flag.NewFlagSet("GoLiteClaudeCode", flag.ContinueOnError)
@@ -34,18 +36,18 @@ func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
 	}
 
 	if err := fs.Parse(args); err != nil {
-		return cliOptions{}, err
+		return Options{}, err
 	}
 
 	selected := 0
 	options := []struct {
 		enabled bool
-		mode    PermissionMode
+		mode    permission.PermissionMode
 	}{
-		{plan, ModePlan},
-		{acceptEdits, ModeAcceptEdits},
-		{yolo, ModeBypassPermissions},
-		{dontAsk, ModeDontAsk},
+		{plan, permission.ModePlan},
+		{acceptEdits, permission.ModeAcceptEdits},
+		{yolo, permission.ModeBypassPermissions},
+		{dontAsk, permission.ModeDontAsk},
 	}
 
 	for _, option := range options {
@@ -58,9 +60,10 @@ func parseArgs(args []string, stderr io.Writer) (cliOptions, error) {
 	if selected > 1 {
 		err := fmt.Errorf("choose only one permission mode")
 		fmt.Fprintln(stderr, err)
-		return cliOptions{}, err
+		return Options{}, err
 	}
 
+	// 命令行剩余参数拼接成一句完整的提示词，并去除首尾空格
 	opts.Prompt = strings.TrimSpace(strings.Join(fs.Args(), " "))
 	return opts, nil
 }

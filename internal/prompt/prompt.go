@@ -1,4 +1,4 @@
-package main
+package prompt
 
 import (
 	"context"
@@ -40,11 +40,11 @@ Use the tools you have. Do not invent tools or shell commands for work a tool al
 - Reply in the language of the user's latest message. If the user explicitly asks for a language, use that language.
 Keep code, paths, and commands unchanged.`
 
-func buildStaticSystemPrompt() string {
+func BuildStaticSystemPrompt() string {
 	return BaseSystemPrompt
 }
 
-func buildDynamicSystemPrompt() string {
+func BuildDynamicSystemPrompt() string {
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = "."

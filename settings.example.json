@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "read_file",
+      "list_dir",
+      "grep",
+      "find",
+      "bash(git status)",
+      "bash(go test*)"
+    ],
+    "deny": [
+      "bash(git push --force*)"
+    ]
+  }
+}

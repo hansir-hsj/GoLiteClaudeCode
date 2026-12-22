@@ -1,4 +1,4 @@
-package main
+package llm
 
 import (
 	"bufio"
@@ -9,6 +9,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/hansir-hsj/GoLiteClaudeCode/internal/conversation"
+	"github.com/hansir-hsj/GoLiteClaudeCode/internal/tool"
 )
 
 type openAILLM struct {
@@ -17,11 +20,17 @@ type openAILLM struct {
 	http   *http.Client
 }
 
+type openAIStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type openAIRequest struct {
-	Model    string          `json:"model,omitempty"`
-	Messages []openAIMessage `json:"messages,omitempty"`
-	Tools    []openAITool    `json:"tools,omitempty"`
-	Stream   bool            `json:"stream"`
+	Model         string               `json:"model,omitempty"`
+	Messages      []openAIMessage      `json:"messages,omitempty"`
+	Tools         []openAITool         `json:"tools,omitempty"`
+	Stream        bool                 `json:"stream"`
+	MaxTokens     int                  `json:"max_tokens,omitempty"`
+	StreamOptions *openAIStreamOptions `json:"stream_options,omitempty"`
 }
 
 type openAIMessage struct {
@@ -49,6 +58,14 @@ type openAITool struct {
 	} `json:"function"`
 }
 
+type openAIUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokensDetails struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
 type openAIChunk struct {
 	Choices []struct {
 		Delta struct {
@@ -64,6 +81,7 @@ type openAIChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason,omitempty"`
 	} `json:"choices"`
+	Usage *openAIUsage `json:"usage,omitempty"`
 }
 
 func newOpenAILLM(m Model, apiKey string) *openAILLM {
@@ -75,11 +93,17 @@ func newOpenAILLM(m Model, apiKey string) *openAILLM {
 }
 
 func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(StreamEvent)) (Completion, error) {
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = l.model.MaxOutputTokens
+	}
 	body, err := json.Marshal(openAIRequest{
-		Model:    l.model.Name,
-		Messages: toOpenAIMessages(req.System, req.Messages),
-		Tools:    toOpenAITools(req.Tools),
-		Stream:   true,
+		Model:         l.model.Name,
+		Messages:      toOpenAIMessages(req.System, req.Messages),
+		Tools:         toOpenAITools(req.Tools),
+		Stream:        true,
+		MaxTokens:     maxTokens,
+		StreamOptions: &openAIStreamOptions{IncludeUsage: true},
 	})
 	if err != nil {
 		return Completion{}, err
@@ -114,6 +138,7 @@ func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(Stream
 	calls := map[int]*acc{}
 	var text strings.Builder
 	finish := ""
+	var usage Usage
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -130,6 +155,14 @@ func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(Stream
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return Completion{}, fmt.Errorf("parse stream chunk: %w", err)
 		}
+		if chunk.Usage != nil {
+			usage = normalizeOpenAIUsage(
+				chunk.Usage.PromptTokens,
+				chunk.Usage.PromptTokensDetails.CachedTokens,
+				chunk.Usage.CompletionTokens,
+			)
+		}
+
 		if len(chunk.Choices) == 0 {
 			continue
 		}
@@ -170,7 +203,11 @@ func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(Stream
 		return Completion{}, err
 	}
 
-	out := Completion{Text: text.String(), StopReason: "end_turn"}
+	out := Completion{
+		Text:       text.String(),
+		StopReason: "end_turn",
+		Usage:      usage,
+	}
 	for i := 0; i < len(calls); i++ {
 		a := calls[i]
 		if a == nil {
@@ -180,8 +217,8 @@ func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(Stream
 		if !json.Valid(raw) {
 			return Completion{}, fmt.Errorf("tool %s returned invalid arguments", a.name)
 		}
-		out.ToolCalls = append(out.ToolCalls, ContentTypeBlock{
-			Type:     BlockToolUse,
+		out.ToolCalls = append(out.ToolCalls, conversation.ContentBlock{
+			Type:     conversation.BlockToolUse,
 			ToolID:   a.id,
 			ToolName: a.name,
 			Input:    raw,
@@ -193,7 +230,22 @@ func (l *openAILLM) Stream(ctx context.Context, req Request, onEvent func(Stream
 	return out, nil
 }
 
-func toOpenAIMessages(system []string, messages []ChatMessage) []openAIMessage {
+func normalizeOpenAIUsage(promptTokens, cachedTokens, completionTokens int) Usage {
+	if cachedTokens < 0 {
+		cachedTokens = 0
+	}
+	if cachedTokens > promptTokens {
+		cachedTokens = promptTokens
+	}
+
+	return Usage{
+		InputTokens:     promptTokens - cachedTokens,
+		OutputTokens:    completionTokens,
+		CacheReadTokens: cachedTokens,
+	}
+}
+
+func toOpenAIMessages(system []string, messages []conversation.ChatMessage) []openAIMessage {
 	out := []openAIMessage{{
 		Role:    "system",
 		Content: strings.Join(system, "\n\n"),
@@ -204,9 +256,9 @@ func toOpenAIMessages(system []string, messages []ChatMessage) []openAIMessage {
 			msg := openAIMessage{Role: "assistant"}
 			for _, c := range m.Contents {
 				switch c.Type {
-				case BlockText:
+				case conversation.BlockText:
 					msg.Content += c.Text
-				case BlockToolUse:
+				case conversation.BlockToolUse:
 					var call openAIToolCall
 					call.ID = c.ToolID
 					call.Type = "function"
@@ -220,9 +272,9 @@ func toOpenAIMessages(system []string, messages []ChatMessage) []openAIMessage {
 			var text strings.Builder
 			for _, c := range m.Contents {
 				switch c.Type {
-				case BlockText:
+				case conversation.BlockText:
 					text.WriteString(c.Text)
-				case BlockToolResult:
+				case conversation.BlockToolResult:
 					out = append(out, openAIMessage{
 						Role:       "tool",
 						ToolCallID: c.ToolID,
@@ -242,7 +294,7 @@ func toOpenAIMessages(system []string, messages []ChatMessage) []openAIMessage {
 	return out
 }
 
-func toOpenAITools(tools []Tool) []openAITool {
+func toOpenAITools(tools []tool.Tool) []openAITool {
 	out := make([]openAITool, 0, len(tools))
 	for _, t := range tools {
 		params, _ := json.Marshal(t.Schema)
